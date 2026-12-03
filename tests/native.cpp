@@ -11,7 +11,65 @@ void capture(void* context,const FString* name,void* argv) {
     assert(std::wstring(name->data)==L"PBZModLoader/bootstrap");
     assert(name->count==22 && name->capacity==22);
 }
+void testImageSnapshot() {
+    SYSTEM_INFO info{}; GetSystemInfo(&info);
+    const size_t page=info.dwPageSize;
+    auto base=(unsigned char*)VirtualAlloc(nullptr,8*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    assert(base);
+    auto dos=(IMAGE_DOS_HEADER*)base;
+    dos->e_magic=IMAGE_DOS_SIGNATURE; dos->e_lfanew=0x80;
+    auto nt=(IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
+    nt->Signature=IMAGE_NT_SIGNATURE;
+    nt->FileHeader.Machine=IMAGE_FILE_MACHINE_AMD64;
+    nt->FileHeader.SizeOfOptionalHeader=sizeof(IMAGE_OPTIONAL_HEADER64);
+    nt->OptionalHeader.Magic=IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    nt->OptionalHeader.SizeOfImage=DWORD(7*page+16);
+    // One declared section extends past SizeOfHeaders. Its contents are unusable.
+    nt->FileHeader.NumberOfSections=1;
+    nt->OptionalHeader.SizeOfHeaders=dos->e_lfanew+sizeof(*nt);
+    std::memset(nt+1,0xff,sizeof(IMAGE_SECTION_HEADER));
+    for(size_t i=1;i<8;++i) std::memcpy(base+i*page,"probe",5);
+    auto protectPage=[&](size_t i,DWORD flags) {
+        DWORD old; assert(VirtualProtect(base+i*page,page,flags,&old));
+    };
+    protectPage(1,PAGE_EXECUTE_READ);
+    protectPage(2,PAGE_NOACCESS);
+    protectPage(3,PAGE_READONLY);
+    protectPage(4,PAGE_READWRITE|PAGE_GUARD);
+    assert(VirtualFree(base+5*page,page,MEM_DECOMMIT));
+    protectPage(6,PAGE_EXECUTE);
+    protectPage(7,PAGE_EXECUTE_READ);
+    auto image=snapshotImage((U64)base);
+    assert(image.bytes.size()==7*page+16 && image.sections.size()==4);
+    assert(image.contains(0,page,IMAGE_SCN_MEM_WRITE));
+    assert(image.contains(3*page,5) && !image.contains(3*page,5,IMAGE_SCN_MEM_WRITE));
+    assert(image.ascii(3*page)=="probe");
+    for(size_t i:{2,4,5,6}) assert(!image.contains(i*page,1) && !image.bytes[i*page]);
+    assert(!image.contains(2*page-1,2) && !image.contains(7*page+15,2));
+    assert((image.find({'p','r','o','b','e'})==std::vector<size_t>{page,7*page}));
+    MEMORY_BASIC_INFORMATION region{};
+    assert(VirtualQuery(base+4*page,&region,sizeof(region)) && (region.Protect&PAGE_GUARD));
+    region.Protect=PAGE_WRITECOPY;
+    assert(imageFlags(region)==(IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_WRITE));
+    region.Protect=PAGE_EXECUTE_WRITECOPY;
+    assert(imageFlags(region)==(IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_WRITE|IMAGE_SCN_MEM_EXECUTE));
+    nt->FileHeader.NumberOfSections=0;
+    assert(snapshotImage((U64)base).sections.size()==4);
+    auto reject=[&] {
+        try { snapshotImage((U64)base); } catch(const std::runtime_error&) { return; }
+        assert(false);
+    };
+    nt->OptionalHeader.SizeOfImage=0; reject();
+    nt->OptionalHeader.SizeOfImage=1024*1024*1024+1; reject();
+    nt->OptionalHeader.SizeOfImage=DWORD(9*page); reject(); // outside this allocation
+    nt->OptionalHeader.SizeOfImage=DWORD(8*page);
+    nt->Signature=0; reject();
+    dos->e_lfanew=LONG(2*page); reject(); // unreadable NT header
+    assert(VirtualFree(base,0,MEM_RELEASE));
+    std::cout<<"PASS VirtualQuery snapshot: malformed section table, page permissions, gaps and image bounds\n";
+}
 int main() {
+    testImageSnapshot();
     HANDLE process=GetCurrentProcess();
     auto slab=(U64)VirtualAlloc(nullptr,SLAB_SIZE,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE); assert(slab);
     auto start=startStub(slab,(U64)&capture); write(process,slab,start.data(),start.size());

@@ -168,7 +168,9 @@ extern "C" void pbz_initialize() noexcept {
         log("project="+utf8(project.wstring()));
         auto enabled=ini(root/L"mods.ini",L"Loader",L"Enabled");
         if(!enabled.empty() && number(enabled,1)==0) { log("MODs disabled by Loader.Enabled=0; original game continues"); SetLastError(savedError); return; }
-        auto image=snapshotImage(GetCurrentProcess(),(U64)GetModuleHandleW(nullptr));
+        auto image=snapshotImage((U64)GetModuleHandleW(nullptr));
+        log("image snapshot: VirtualQuery; bytes="+std::to_string(image.bytes.size())+
+            " readable ranges="+std::to_string(image.sections.size()));
         const auto sites=resolveSites(image);
         { std::ostringstream message; message<<"signatures validated; call-rva=0x"<<std::hex<<sites.call<<" start-rva=0x"<<sites.start;
           for(auto rva:sites.loggers) message<<" logger-rva=0x"<<rva; log(message.str()); }

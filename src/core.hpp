@@ -234,26 +234,62 @@ void rel32(Bytes& b,U64 from,U64 to) {
 }
 void absoluteJump(Bytes& b,U64 target) { b.insert(b.end(),{0xff,0x25,0,0,0,0}); imm64(b,target); }
 #include "signatures.hpp"
-ImageView snapshotImage(HANDLE p,U64 base) {
-    IMAGE_DOS_HEADER dos{}; read(p,base,&dos,sizeof(dos));
+// Use the same permission bits as the offline PE reader, derived from live pages.
+DWORD imageFlags(const MEMORY_BASIC_INFORMATION& region) {
+    if(region.State!=MEM_COMMIT || (region.Protect&PAGE_GUARD)) return 0;
+    switch(region.Protect&0xff) {
+        case PAGE_READONLY: return IMAGE_SCN_MEM_READ;
+        case PAGE_READWRITE: case PAGE_WRITECOPY: return IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_WRITE;
+        case PAGE_EXECUTE_READ: return IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_EXECUTE;
+        case PAGE_EXECUTE_READWRITE: case PAGE_EXECUTE_WRITECOPY:
+            return IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_EXECUTE|IMAGE_SCN_MEM_WRITE;
+        default: return 0;
+    }
+}
+ImageView snapshotImage(U64 base) {
+    // Bound header reads as well as the scan to the main module's allocation.
+    auto query=[base](U64 address) {
+        MEMORY_BASIC_INFORMATION region{};
+        check(VirtualQuery((void*)address,&region,sizeof(region))==sizeof(region),"query image memory");
+        U64 begin=(U64)region.BaseAddress;
+        if((U64)region.AllocationBase!=base || begin>address || address-begin>=region.RegionSize)
+            throw std::runtime_error("Invalid image region");
+        return ImageSection{size_t(address-base),region.RegionSize-size_t(address-begin),imageFlags(region)};
+    };
+    auto header=[&](size_t offset,void* dest,size_t length) {
+        while(length) {
+            auto part=query(base+offset);
+            if(!part.flags) throw std::runtime_error("Unreadable PE header");
+            size_t count=std::min(length,part.size);
+            std::memcpy(dest,(const void*)(base+offset),count);
+            dest=(unsigned char*)dest+count;
+            offset+=count; length-=count;
+        }
+    };
+    IMAGE_DOS_HEADER dos{}; header(0,&dos,sizeof(dos));
     if(dos.e_magic!=IMAGE_DOS_SIGNATURE || dos.e_lfanew<=0 || dos.e_lfanew>0x100000) throw std::runtime_error("Invalid PE DOS header");
-    IMAGE_NT_HEADERS64 nt{}; read(p,base+dos.e_lfanew,&nt,sizeof(nt));
+    IMAGE_NT_HEADERS64 nt{}; header(dos.e_lfanew,&nt,sizeof(nt));
     if(nt.Signature!=IMAGE_NT_SIGNATURE || nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64 ||
        nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC || nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER64) ||
-       !nt.FileHeader.NumberOfSections || nt.FileHeader.NumberOfSections>96 ||
-       !nt.OptionalHeader.SizeOfImage || nt.OptionalHeader.SizeOfImage>1024*1024*1024)
+       nt.OptionalHeader.SizeOfImage<dos.e_lfanew+sizeof(nt) || nt.OptionalHeader.SizeOfImage>1024*1024*1024)
         throw std::runtime_error("Unsupported PE image");
     ImageView image{Bytes(nt.OptionalHeader.SizeOfImage),base,{}};
-    U64 table=dos.e_lfanew+24+nt.FileHeader.SizeOfOptionalHeader;
-    if(table+nt.FileHeader.NumberOfSections*sizeof(IMAGE_SECTION_HEADER)>nt.OptionalHeader.SizeOfHeaders) throw std::runtime_error("Invalid PE section table");
-    for(unsigned i=0;i<nt.FileHeader.NumberOfSections;++i) {
-        IMAGE_SECTION_HEADER s{}; read(p,base+table+i*sizeof(s),&s,sizeof(s));
-        size_t size=s.Misc.VirtualSize;
-        if(s.VirtualAddress>image.bytes.size() || size>image.bytes.size()-s.VirtualAddress) throw std::runtime_error("PE section exceeds image");
-        if(!size || !(s.Characteristics&IMAGE_SCN_MEM_READ) || (s.Characteristics&IMAGE_SCN_MEM_DISCARDABLE)) continue;
-        for(auto other:image.sections) if(s.VirtualAddress<other.begin+other.size && other.begin<s.VirtualAddress+size) throw std::runtime_error("Overlapping PE sections");
-        read(p,base+s.VirtualAddress,image.bytes.data()+s.VirtualAddress,size);
-        image.sections.push_back({s.VirtualAddress,size,s.Characteristics});
+    // Advancing by the clipped length keeps ranges ordered and disjoint even
+    // when a query starts in the middle of a region. Never bridge a hole.
+    for(size_t at=0;at<image.bytes.size();) {
+        auto part=query(base+at);
+        part.size=std::min(part.size,image.bytes.size()-at);
+        at+=part.size;
+        if(!part.flags) continue;
+        std::memcpy(image.bytes.data()+part.begin,(const void*)(base+part.begin),part.size);
+        if(!image.sections.empty()) {
+            auto& last=image.sections.back();
+            if(last.begin+last.size==part.begin && last.flags==part.flags) {
+                last.size+=part.size;
+                continue;
+            }
+        }
+        image.sections.push_back(part);
     }
     return image;
 }

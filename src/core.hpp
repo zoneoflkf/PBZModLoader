@@ -246,19 +246,65 @@ DWORD imageFlags(const MEMORY_BASIC_INFORMATION& region) {
         default: return 0;
     }
 }
-ImageView snapshotImage(U64 base) {
-    // Bound header reads as well as the scan to the main module's allocation.
-    auto query=[base](U64 address) {
-        MEMORY_BASIC_INFORMATION region{};
-        check(VirtualQuery((void*)address,&region,sizeof(region))==sizeof(region),"query image memory");
-        U64 begin=(U64)region.BaseAddress;
-        if((U64)region.AllocationBase!=base || begin>address || address-begin>=region.RegionSize)
-            throw std::runtime_error("Invalid image region");
-        return ImageSection{size_t(address-base),region.RegionSize-size_t(address-begin),imageFlags(region)};
-    };
+constexpr size_t MaxImageBytes=1024ULL*1024*1024;
+// A successful query outside the allocation returns an empty range. A failed
+// query must never be mistaken for the end of the module.
+bool imageRegionAt(U64 base,size_t offset,ImageSection& part) noexcept {
+    if(!base || offset>MaxImageBytes || base>UINT64_MAX-offset) return false;
+    U64 address=base+offset;
+    MEMORY_BASIC_INFORMATION region{};
+    if(VirtualQuery((void*)address,&region,sizeof(region))!=sizeof(region)) return false;
+    part={offset,0,0};
+    if(region.State==MEM_FREE || (U64)region.AllocationBase!=base) return true;
+    U64 begin=(U64)region.BaseAddress;
+    if(begin>address || address-begin>=region.RegionSize) return false;
+    part.size=region.RegionSize-size_t(address-begin);
+    part.flags=imageFlags(region);
+    return true;
+}
+// The entry is checked under the loader lock, before SizeOfImage can be trusted.
+bool validImageEntry(U64 base,size_t rva,size_t length) noexcept {
+    ImageSection part{};
+    return rva && rva<=MaxImageBytes && length<=MaxImageBytes-rva &&
+        imageRegionAt(base,rva,part) && (part.flags&IMAGE_SCN_MEM_EXECUTE) && length<=part.size;
+}
+ImageSection queryImageRegion(U64 base,size_t offset) {
+    ImageSection part{};
+    if(!imageRegionAt(base,offset,part)) throw std::runtime_error("Cannot query image region");
+    return part;
+}
+struct ImageSizeInfo {
+    DWORD declared,alignment;
+    size_t headerEnd;
+};
+const char* imageSizeIssue(U64 base,const ImageSizeInfo& size) {
+    const size_t declared=size.declared;
+    if(!declared) return "zero";
+    if(declared<size.headerEnd) return "smaller than PE headers";
+    if(declared>MaxImageBytes) return "exceeds 1 GiB limit";
+    if(size.alignment && declared%size.alignment) return "not aligned to SectionAlignment";
+    if(!queryImageRegion(base,declared-1).size) return "extends beyond module allocation";
+    // The allocation ends on a page boundary, even for a partial final page.
+    SYSTEM_INFO info{}; GetSystemInfo(&info);
+    size_t nextPage=((declared-1)/info.dwPageSize+1)*info.dwPageSize;
+    if(queryImageRegion(base,nextPage).size) return "ends before module allocation";
+    return nullptr;
+}
+size_t imageAllocationSize(U64 base) {
+    size_t extent=0;
+    for(;;) {
+        auto part=queryImageRegion(base,extent);
+        if(!part.size) break;
+        if(part.size>MaxImageBytes-extent) throw std::runtime_error("Module allocation exceeds 1 GiB limit");
+        extent+=part.size;
+    }
+    if(!extent) throw std::runtime_error("Missing module allocation");
+    return extent;
+}
+ImageSizeInfo readImageSize(U64 base) {
     auto header=[&](size_t offset,void* dest,size_t length) {
         while(length) {
-            auto part=query(base+offset);
+            auto part=queryImageRegion(base,offset);
             if(!part.flags) throw std::runtime_error("Unreadable PE header");
             size_t count=std::min(length,part.size);
             std::memcpy(dest,(const void*)(base+offset),count);
@@ -270,14 +316,23 @@ ImageView snapshotImage(U64 base) {
     if(dos.e_magic!=IMAGE_DOS_SIGNATURE || dos.e_lfanew<=0 || dos.e_lfanew>0x100000) throw std::runtime_error("Invalid PE DOS header");
     IMAGE_NT_HEADERS64 nt{}; header(dos.e_lfanew,&nt,sizeof(nt));
     if(nt.Signature!=IMAGE_NT_SIGNATURE || nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64 ||
-       nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC || nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER64) ||
-       nt.OptionalHeader.SizeOfImage<dos.e_lfanew+sizeof(nt) || nt.OptionalHeader.SizeOfImage>1024*1024*1024)
+       nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC || nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER64))
         throw std::runtime_error("Unsupported PE image");
-    ImageView image{Bytes(nt.OptionalHeader.SizeOfImage),base,{}};
+    return {nt.OptionalHeader.SizeOfImage,nt.OptionalHeader.SectionAlignment,dos.e_lfanew+sizeof(nt)};
+}
+ImageView snapshotImageRanges(U64 base,const ImageSizeInfo& info) {
+    const char* issue=imageSizeIssue(base,info);
+    size_t size=info.declared;
+    if(issue) {
+        log("image scan fallback: VirtualQuery-only; SizeOfImage="+std::to_string(size)+"; reason="+issue);
+        size=imageAllocationSize(base);
+    }
+    ImageView image{Bytes(size),base,{}};
     // Advancing by the clipped length keeps ranges ordered and disjoint even
     // when a query starts in the middle of a region. Never bridge a hole.
     for(size_t at=0;at<image.bytes.size();) {
-        auto part=query(base+at);
+        auto part=queryImageRegion(base,at);
+        if(!part.size) throw std::runtime_error("Image allocation changed during snapshot");
         part.size=std::min(part.size,image.bytes.size()-at);
         at+=part.size;
         if(!part.flags) continue;
@@ -291,7 +346,12 @@ ImageView snapshotImage(U64 base) {
         }
         image.sections.push_back(part);
     }
+    log(std::string("image snapshot: ")+(issue?"VirtualQuery-only; boundary=AllocationBase":"SizeOfImage + VirtualQuery")+
+        "; bytes="+std::to_string(size)+" readable ranges="+std::to_string(image.sections.size()));
     return image;
+}
+ImageView snapshotImage(U64 base) {
+    return snapshotImageRanges(base,readImageSize(base));
 }
 U64 allocateNear(HANDLE p,U64 callAddress) {
     // 64 KiB aligned allocations, all hooks and relocated operands must fit rel32.

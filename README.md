@@ -125,7 +125,10 @@ DLL 不再检查 Steam 路径、进程文件名或固定 EXE 哈希。将 versio
 从该 EXE 目录向上寻找含 Content、加载器配置和 bootstrap.js 的 ProjectPBZ。
 启动壳进程、未知构建和错误安装不会通过完整特征校验。必须由游戏在 EXE 入口执行前加载代理 DLL。
 
-运行时以主模块的 `SizeOfImage` 为界，通过 `VirtualQuery` 获取已提交且可读的内存区域，跳过保护页和不可读页，不依赖 PE 节表。
+运行时默认以主模块的 `SizeOfImage` 为界，通过 `VirtualQuery` 获取已提交且可读的内存区域。
+如果大小为零、无法覆盖 PE 头、超过 1 GiB、未按节对齐或与实际分配范围不符，加载器会回退到 `VirtualQuery-only`，以主模块的 `AllocationBase` 确定边界。
+两条路径均保留 1 GiB 上限，跳过保护页和不可读页，不依赖 PE 节表。`loader.log` 在 `image snapshot` 行记录实际路径，回退时另用 `image scan fallback` 记录原始大小和原因。
+PE 签名或架构错误、内存查询失败以及特征不匹配均不会触发回退。
 离线 EXE 测试仍按节表将文件内容映射到对应的虚拟地址。
 `src/signatures.hpp` 仅在可执行区域搜索指令特征，使用带通配符的指令序列，结合 MainStart 字符串、
 Start 跳板指令、JSLogger.cpp 源文件引用、日志等级和共享日志类别地址定位挂钩。

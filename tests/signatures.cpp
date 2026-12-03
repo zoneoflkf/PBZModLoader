@@ -29,15 +29,22 @@ void compareMappedImage(const fs::path& file,U64 preferredBase,const HookSites& 
     std::unique_ptr<void,decltype(&UnmapViewOfFile)> view(
         MapViewOfFile(mapping.h,FILE_MAP_READ,0,0,0),UnmapViewOfFile);
     check(bool(view),"map fixture image");
-    auto mapped=snapshotImage((U64)view.get());
-    view.reset();
-    // MapViewOfFile does not apply the loader's absolute pointer fixups.
-    mapped.origin=preferredBase;
-    auto sites=resolveSites(mapped);
-    assert(sites.call==expected.call && sites.start==expected.start && sites.loggers==expected.loggers);
-    assert(sites.validateBytes==expected.validateBytes && sites.validateText==expected.validateText);
-    assert(sites.validationCalls==expected.validationCalls);
-    std::cout<<"PASS VirtualQuery and offline PE agree: "<<mapped.sections.size()<<" readable ranges\n";
+    const U64 base=(U64)view.get();
+    auto verify=[&](ImageView mapped) {
+        // MapViewOfFile does not apply the loader's absolute pointer fixups.
+        mapped.origin=preferredBase;
+        auto sites=resolveSites(mapped);
+        assert(sites.call==expected.call && sites.start==expected.start && sites.loggers==expected.loggers);
+        assert(sites.validateBytes==expected.validateBytes && sites.validateText==expected.validateText);
+        assert(sites.validationCalls==expected.validationCalls);
+    };
+    auto size=readImageSize(base);
+    assert(!imageSizeIssue(base,size));
+    verify(snapshotImage(base));
+    // Change only the in-memory metadata copy. The EXE and its mapping stay read-only.
+    size.declared=0;
+    verify(snapshotImageRanges(base,size));
+    std::cout<<"PASS default and VirtualQuery-only scans agree with offline PE\n";
 }
 int main(int argc,char** argv) {
     if(argc!=2) { std::cerr<<"Usage: signature-test.exe game.exe\n"; return 2; }

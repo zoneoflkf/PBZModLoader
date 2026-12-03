@@ -26,8 +26,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Evidence log test build failed' }
         & ./build/evidence-log-test.exe
         if ($LASTEXITCODE -ne 0) { throw 'Evidence log tests failed' }
-        & ./build/native-test.exe
+        & ./build/native-test.exe | Tee-Object -Variable nativeLog
         if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
+        if (!($nativeLog -match '^image scan fallback: VirtualQuery-only; SizeOfImage=0; reason=zero$') -or
+            !($nativeLog -match '^image snapshot: VirtualQuery-only; boundary=AllocationBase; bytes=')) {
+            throw 'Missing VirtualQuery-only fallback diagnostics'
+        }
         if ($GameExe) {
             & $Compiler -std=c++17 -O2 -Wall -Wextra -static tests/signatures.cpp -lbcrypt -o build/signature-test.exe
             if ($LASTEXITCODE -ne 0) { throw 'Signature test build failed' }
@@ -51,6 +55,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Proxy tests failed' }
         $logs=@(Get-ChildItem "$runtime/PBZModLoader/evidence" -Filter loader.log -Recurse | Sort-Object LastWriteTime -Descending)
         if (!$logs.Count -or !(Select-String -LiteralPath $logs[0].FullName -SimpleMatch 'MainStart signature requires one validated match; found=0')) { throw 'Missing signature rejection evidence' }
+        if (!(Select-String -LiteralPath $logs[0].FullName -SimpleMatch 'image snapshot: SizeOfImage + VirtualQuery;') -or
+            (Select-String -LiteralPath $logs[0].FullName -SimpleMatch 'image scan fallback:')) { throw "Expected default scan path: $layout" }
         Write-Output "PASS platform layout: $layout, entry restored and unsupported host skipped"
         }
         $readobj=Join-Path (Split-Path (Get-Command $Compiler).Source) 'llvm-readobj.exe'

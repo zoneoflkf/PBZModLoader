@@ -55,18 +55,50 @@ void testImageSnapshot() {
     assert(imageFlags(region)==(IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_WRITE|IMAGE_SCN_MEM_EXECUTE));
     nt->FileHeader.NumberOfSections=0;
     assert(snapshotImage((U64)base).sections.size()==4);
+    // The entry check runs before the scanner and must work even with a bad size.
+    nt->OptionalHeader.SizeOfImage=1;
+    assert(validImageEntry((U64)base,page,14));
+    for(size_t offset:{size_t(0),2*page-1,3*page,4*page,5*page,6*page,8*page,MaxImageBytes})
+        assert(!validImageEntry((U64)base,offset,14));
+    nt->OptionalHeader.SectionAlignment=DWORD(page);
+    auto fallback=[&](DWORD declared,const char* reason) {
+        nt->OptionalHeader.SizeOfImage=declared;
+        auto issue=imageSizeIssue((U64)base,readImageSize((U64)base));
+        assert(issue && std::string(issue)==reason);
+        auto recovered=snapshotImage((U64)base);
+        assert(recovered.bytes.size()==8*page && recovered.sections.size()==4);
+        assert(recovered.contains(8*page-1,1,IMAGE_SCN_MEM_EXECUTE));
+        assert(!recovered.contains(8*page,1));
+        assert((recovered.find({'p','r','o','b','e'})==std::vector<size_t>{page,7*page}));
+        for(size_t i:{2,4,5,6}) assert(!recovered.contains(i*page,1));
+    };
+    fallback(0,"zero");
+    fallback(1,"smaller than PE headers");
+    fallback(DWORD(MaxImageBytes+1),"exceeds 1 GiB limit");
+    fallback(DWORD(8*page-1),"not aligned to SectionAlignment");
+    fallback(DWORD(9*page),"extends beyond module allocation");
+    fallback(DWORD(7*page),"ends before module allocation");
+    assert(VirtualQuery(base+4*page,&region,sizeof(region)) && (region.Protect&PAGE_GUARD));
+    nt->OptionalHeader.SizeOfImage=DWORD(8*page);
+    assert(!imageSizeIssue((U64)base,readImageSize((U64)base)));
+    assert(snapshotImage((U64)base).bytes.size()==8*page);
     auto reject=[&] {
         try { snapshotImage((U64)base); } catch(const std::runtime_error&) { return; }
         assert(false);
     };
-    nt->OptionalHeader.SizeOfImage=0; reject();
-    nt->OptionalHeader.SizeOfImage=1024*1024*1024+1; reject();
-    nt->OptionalHeader.SizeOfImage=DWORD(9*page); reject(); // outside this allocation
-    nt->OptionalHeader.SizeOfImage=DWORD(8*page);
+    nt->OptionalHeader.SizeOfImage=0; // Never recover unrelated header errors.
     nt->Signature=0; reject();
+    nt->Signature=IMAGE_NT_SIGNATURE;
+    nt->FileHeader.Machine=IMAGE_FILE_MACHINE_I386; reject();
     dos->e_lfanew=LONG(2*page); reject(); // unreadable NT header
     assert(VirtualFree(base,0,MEM_RELEASE));
-    std::cout<<"PASS VirtualQuery snapshot: malformed section table, page permissions, gaps and image bounds\n";
+    // Reserve only. An oversized allocation must fail before allocating a snapshot.
+    auto huge=VirtualAlloc(nullptr,MaxImageBytes+page,MEM_RESERVE,PAGE_NOACCESS);
+    assert(huge);
+    bool refused=false;
+    try { imageAllocationSize((U64)huge); } catch(const std::runtime_error&) { refused=true; }
+    assert(refused && VirtualFree(huge,0,MEM_RELEASE));
+    std::cout<<"PASS image snapshot: default and fallback bounds, malformed headers, permissions and gaps\n";
 }
 int main() {
     testImageSnapshot();

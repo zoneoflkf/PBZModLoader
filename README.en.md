@@ -6,11 +6,11 @@
 
 PBZModLoader is a mod loader for **Phantom Blade Zero**. It provides a shared entry point for script mods, JavaScript / TypeScript development templates, and a game API type declaration SDK. It supports automatic mod discovery, enabling and disabling mods through configuration, and **Alt+F5 hot reload** for mods that implement the cleanup lifecycle.
 
-**Current loader version: 1.0.4 · [Download on Nexus Mods](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) · [Download on GitHub](https://github.com/zoneoflkf/PBZModLoader/releases/tag/v1.0.4)**
+**Current loader version: 1.0.5 · [Download on Nexus Mods](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) · [Download on GitHub](https://github.com/zoneoflkf/PBZModLoader/releases/tag/v1.0.5)**
 
 ### One-click Windows install (standalone installer)
 
-The main player ZIP includes a manual installation guide and does not contain the one-click script. For one-click setup, get the standalone installer from [Optional files on Nexus Mods](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) or [download the ZIP from GitHub](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.4/PBZModLoader-Installer-1.0.0.zip).
+The main player ZIP includes a manual installation guide and does not contain the one-click script. For one-click setup, get the standalone installer from [Optional files on Nexus Mods](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) or [download the ZIP from GitHub](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.5/PBZModLoader-Installer-1.0.0.zip).
 
 1. **Close the game** and extract `PBZModLoader-Installer-…zip` to a folder outside the game installation. Put the unopened player ZIP (`PBZModLoader-…-win64.zip`) beside `PBZModLoader-Install.cmd`.
 2. **Double-click `PBZModLoader-Install.cmd`.** It uses the Steam install if it finds exactly one. If prompted, select the game root containing both `ProjectPBZ` and `platform`. To target a specific installation, drag its game root onto the `.cmd` file.
@@ -22,7 +22,7 @@ The installer keeps your existing `mods.ini` and mods, and saves replaced files 
 
 ### Mod development template
 
-**Direct download: [Mod development template ZIP (template 0.2.0 / SDK 0.3.3)](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.4/PBZModLoader-TS-Template-0.2.0-SDK-0.3.3.zip)**
+**Direct download: [Mod development template ZIP (template 0.2.0 / SDK 0.3.3)](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.5/PBZModLoader-TS-Template-0.2.0-SDK-0.3.3.zip)**
 
 To create your own mod, start with the [minimal TypeScript mod template](templates/ts-mod/). See the [template development guide](templates/ts-mod/README.md) (Chinese) for details. The template includes an example entry point, build scripts, and the game API SDK, with UE / PuerTS completion and strict type checking. Copy the entire template directory to develop independently; you do not need to compile the loader's C++ project.
 
@@ -42,6 +42,12 @@ Run `python scripts/package-mod-skill.py` from the repository root to create `bu
 - **TypeScript and development support:** the bundled compiler transpiles TS to ES2020/CommonJS at startup for PuerTS to load. Full type checking takes place during development. The SDK generates declarations from game reflection data, while the standalone template provides completion and type checking. Hot reload cleans up old instances through `stop()` and isolates module caches.
 
 This repository contains loader source code, runtime file templates, the SDK, and development tools. Players should download an installation package from the release page above. Locally built player packages are placed in `releases/`; only runtime files belong in the game installation directory.
+
+## 1.0.5 — Fix for mods failing to load at startup
+
+An invalid section table or image size could prevent the loader from finding the game’s startup entry point, leaving all mods unloaded. Version 1.0.5 uses the game’s actual memory layout to locate the entry point. The loader records the scan method and any fallback reason in `loader.log`.
+
+Close the game and use Installer 1.0.0 with `PBZModLoader-1.0.5-win64.zip`, or manually update your active proxy DLL, runtime scripts and bundled compiler. Keep `mods.ini` and `mods/`. The development template and SDK are unchanged.
 
 ## 1.0.4: Configurable mod hot reload shortcut
 
@@ -97,7 +103,7 @@ If another mod already uses `version.dll`, merge only the package's `ProjectPBZ`
 
 No entry point setting is required in `mods.ini`. Renaming `version.dll` is not a substitute for using the corresponding dedicated proxy.
 
-The four alternative entry points passed startup validation on the Steam build tested for this release. This does not guarantee their behavior on other platforms, during map transitions or extended sessions, or alongside other mods. Alternative entry points resolve filename conflicts, not game logic conflicts between mods. If multiple entry points from this version are installed accidentally, only one installs hooks; the others retain system function forwarding. This is a safeguard, and single-entry installation is still required.
+The four alternative entry points passed startup tests on an earlier Steam build. New game and loader combinations require separate testing. This does not guarantee their behavior on other platforms, during map transitions or extended sessions, or alongside other mods. Alternative entry points resolve filename conflicts, not game logic conflicts between mods. If multiple entry points from this version are installed accidentally, only one installs hooks; the others retain system function forwarding. This is a safeguard, and single-entry installation is still required.
 
 Builds use fixed export lists in `src/version.def` and `src/proxies/*.def`. `scripts/generate-proxies.cjs` generates five sets of configurations and forwarding stubs without reading the build machine's System32 directory. Named exports are forwarded by name where possible; NONAME exports use ordinals. System functions are resolved on demand, so missing optional interfaces that are never used do not prevent startup. Calling an unavailable interface on an unknown system fails fast. These lists come from the exports observed on the locally tested system and do not guarantee undocumented ordinal ABIs across all historical Windows versions. Only proxies loaded statically during startup install the executable entry hook; proxies loaded through LoadLibrary at runtime only forward functions.
 
@@ -119,7 +125,7 @@ Additional checks:
 
 ```powershell
 .\build.ps1 -Compiler C:\path\to\clang++.exe -Test -GameExe C:\path\to\PBZ.exe
-.\package.ps1 -Version 1.0.4
+.\package.ps1 -Version 1.0.5
 ```
 
 `-GameExe` reads the file without launching or modifying the game. This regression test targets known Steam baseline files and checks scan results, address rearrangement, ASLR, call-offset changes, and rejection of ambiguous or damaged data.
@@ -159,7 +165,7 @@ Replace `<loader-version>` with the intended release version. The player ZIP inc
 
 ```powershell
 .\package-installer.ps1 -Version 1.0.0
-.\tests\installer.ps1 -Zip .\releases\PBZModLoader-1.0.4-win64.zip -InstallerZip .\releases\PBZModLoader-Installer-1.0.0.zip
+.\tests\installer.ps1 -Zip .\releases\PBZModLoader-1.0.5-win64.zip -InstallerZip .\releases\PBZModLoader-Installer-1.0.0.zip
 ```
 
 Neither the main project nor release packages include preinstalled mods. Use the standalone template above to develop your own.

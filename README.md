@@ -6,11 +6,11 @@
 
 PBZModLoader 是《影之刃零》（Phantom Blade Zero）的 MOD 加载器，为玩家提供统一的脚本 MOD 加载入口，也为开发者提供 JavaScript / TypeScript 开发模板和游戏 API 类型声明 SDK。支持自动发现 MOD、配置启用或禁用，以及通过 `Alt+F5` 热重载支持清理生命周期的 MOD。
 
-**当前加载器版本：1.0.4 · [Nexus Mods 下载](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) · [GitHub 下载](https://github.com/zoneoflkf/PBZModLoader/releases/tag/v1.0.4)**
+**当前加载器版本：1.0.5 · [Nexus Mods 下载](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) · [GitHub 下载](https://github.com/zoneoflkf/PBZModLoader/releases/tag/v1.0.5)**
 
 ### Windows 一键安装（独立安装器）
 
-加载器主包提供手动安装说明，不含一键安装脚本。一键安装需另行下载独立安装器，可从 [Nexus Mods 的 Optional files](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) 获取，或从 [GitHub 下载 ZIP](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.4/PBZModLoader-Installer-1.0.0.zip)。
+加载器主包提供手动安装说明，不含一键安装脚本。一键安装需另行下载独立安装器，可从 [Nexus Mods 的 Optional files](https://www.nexusmods.com/phantombladezero/mods/113?tab=files) 获取，或从 [GitHub 下载 ZIP](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.5/PBZModLoader-Installer-1.0.0.zip)。
 
 1. **退出游戏**，将独立安装器 `PBZModLoader-Installer-…zip` 解压到游戏目录之外，并把未解压的加载器主包 `PBZModLoader-…-win64.zip` 放到 `PBZModLoader-Install.cmd` 旁。
 2. **双击 `PBZModLoader-Install.cmd`**。检测到唯一的 Steam 安装时会自动使用它，否则请选同时包含 `ProjectPBZ` 和 `platform` 的游戏根目录。也可把游戏根目录拖到 `.cmd` 上来指定安装位置。
@@ -22,7 +22,7 @@ PBZModLoader 是《影之刃零》（Phantom Blade Zero）的 MOD 加载器，�
 
 ### MOD 开发模板
 
-**直接下载：[MOD 开发模板 ZIP（模板 0.2.0 / SDK 0.3.3）](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.4/PBZModLoader-TS-Template-0.2.0-SDK-0.3.3.zip)**
+**直接下载：[MOD 开发模板 ZIP（模板 0.2.0 / SDK 0.3.3）](https://github.com/zoneoflkf/PBZModLoader/releases/download/v1.0.5/PBZModLoader-TS-Template-0.2.0-SDK-0.3.3.zip)**
 
 想制作自己的 MOD，可从 [TypeScript MOD 最小模板](templates/ts-mod/) 开始，详细步骤见 [模板开发说明](templates/ts-mod/README.md)。模板包含示例入口、构建脚本和游戏 API SDK，提供 UE / PuerTS 类型补全与严格类型检查；复制整个模板目录即可独立开发，无需编译加载器 C++ 工程。
 
@@ -42,6 +42,12 @@ PBZModLoader 是《影之刃零》（Phantom Blade Zero）的 MOD 加载器，�
 - **TypeScript 与开发支持**：启动时使用随包编译器将 TS 转换为 ES2020/CommonJS，再交由 PuerTS 加载；完整类型检查由开发阶段完成。SDK 基于游戏反射信息生成类型声明，配合独立模板提供补全与类型检查；热重载通过 `stop()` 清理旧实例并隔离模块缓存。
 
 本仓库包含加载器源码、运行文件模板、SDK 和开发工具。玩家请从上方发布页面获取安装包；本地构建的玩家运行包位于 `releases/`，游戏安装目录只需保留运行文件。
+
+## 1.0.5：修复部分环境下 MOD 无法加载的问题
+
+游戏启动时，如果可执行文件的节表或映像大小异常，加载器可能无法定位启动入口，导致所有 MOD 都未加载。1.0.5 会根据游戏实际使用的内存范围定位入口，并在 `loader.log` 中记录扫描方式和回退原因。
+
+退出游戏后，用独立安装器 1.0.0 安装 `PBZModLoader-1.0.5-win64.zip`，或手动更新当前使用的入口 DLL、运行脚本和随包编译器。保留 `mods.ini` 和 `mods/`。开发模板和 SDK 无需更新。
 
 ## 1.0.4：自定义 MOD 热重载键
 
@@ -105,7 +111,7 @@ DLL 复制到实际 EXE 旁；不要解压默认 `version.dll` 覆盖其他 MOD�
 升级时只替换已选择的入口并更新运行文件，保留配置和 MOD。卸载时也只移除本加载器选用的入口。
 无需在 `mods.ini` 配置入口，不能靠重命名 `version.dll` 代替对应的专用代理。
 
-四个入口已在当前 Steam 构建完成启动验证；其他平台、切图、长期运行及与其他 MOD 共存不在此保证范围内。
+四个备用入口此前已在 Steam 上验证启动。新版游戏和加载器组合、其他平台、切图、长期运行及与其他 MOD 共存情况需单独验证。
 备用入口解决文件名冲突，不解决多个 MOD 的游戏逻辑冲突。误装多个本版本入口时只有一个安装钩子，
 其余保留系统函数转发；这只是保护机制，仍应按单入口安装。
 
@@ -143,7 +149,7 @@ platform/wegame；WeGame 平台已通过加载器自动加载与 MOD 运行实�
 新增检查：
 ```powershell
 .\build.ps1 -Compiler C:\path\to\clang++.exe -Test -GameExe C:\path\to\PBZ.exe
-.\package.ps1 -Version 1.0.4
+.\package.ps1 -Version 1.0.5
 ```
 -GameExe 只读文件，不启动或修改游戏；该回归测试针对已知 Steam 基准文件，
 验证扫描结果、地址重排、ASLR、调用位移变化及歧义/损坏拒绝。
@@ -191,7 +197,7 @@ npm ci
 
 ```powershell
 .\package-installer.ps1 -Version 1.0.0
-.\tests\installer.ps1 -Zip .\releases\PBZModLoader-1.0.4-win64.zip -InstallerZip .\releases\PBZModLoader-Installer-1.0.0.zip
+.\tests\installer.ps1 -Zip .\releases\PBZModLoader-1.0.5-win64.zip -InstallerZip .\releases\PBZModLoader-Installer-1.0.0.zip
 ```
 
 主工程和发布包均不预装 MOD；开发自己的 MOD 请使用上述独立模板。

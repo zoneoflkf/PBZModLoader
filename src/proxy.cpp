@@ -168,7 +168,7 @@ extern "C" void pbz_initialize() noexcept {
         log("project="+utf8(project.wstring()));
         auto enabled=ini(root/L"mods.ini",L"Loader",L"Enabled");
         if(!enabled.empty() && number(enabled,1)==0) { log("MODs disabled by Loader.Enabled=0; original game continues"); SetLastError(savedError); return; }
-        auto image=snapshotImage(GetCurrentProcess(),(U64)GetModuleHandleW(nullptr));
+        auto image=snapshotImage((U64)GetModuleHandleW(nullptr));
         const auto sites=resolveSites(image);
         { std::ostringstream message; message<<"signatures validated; call-rva=0x"<<std::hex<<sites.call<<" start-rva=0x"<<sites.start;
           for(auto rva:sites.loggers) message<<" logger-rva=0x"<<rva; log(message.str()); }
@@ -220,7 +220,7 @@ __attribute__((noinline)) static void armEntry(HMODULE module) noexcept {
     auto nt=(IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
     if(nt->Signature!=IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC) return;
     DWORD rva=nt->OptionalHeader.AddressOfEntryPoint;
-    if(!rva || rva>nt->OptionalHeader.SizeOfImage-sizeof(entryBytes)) return;
+    if(!validImageEntry((U64)base,rva,sizeof(entryBytes))) return;
     void* entry=base+rva; DWORD old,unused;
     if(!VirtualProtect(entry,sizeof(entryBytes),PAGE_EXECUTE_READWRITE,&old)) return;
     std::memcpy(entryBytes,entry,sizeof(entryBytes)); pbz_original_entry=entry;

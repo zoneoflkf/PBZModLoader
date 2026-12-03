@@ -1,5 +1,6 @@
 #include "../src/core.hpp"
 #include <cassert>
+#include <memory>
 ImageView loadFile(const fs::path& file) {
     std::ifstream stream(file,std::ios::binary|std::ios::ate);
     if(!stream) throw std::runtime_error("Cannot read fixture EXE");
@@ -19,18 +20,53 @@ ImageView loadFile(const fs::path& file) {
     }
     return image;
 }
+// Exercise the runtime reader on Windows' image layout without launching the EXE.
+void compareMappedImage(const fs::path& file,U64 preferredBase,const HookSites& expected) {
+    Handle input(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+    check(input.h!=INVALID_HANDLE_VALUE,"open fixture for mapping");
+    Handle mapping(CreateFileMappingW(input.h,nullptr,PAGE_READONLY|SEC_IMAGE,0,0,nullptr));
+    check(mapping.h!=nullptr,"create fixture image mapping");
+    std::unique_ptr<void,decltype(&UnmapViewOfFile)> view(
+        MapViewOfFile(mapping.h,FILE_MAP_READ,0,0,0),UnmapViewOfFile);
+    check(bool(view),"map fixture image");
+    const U64 base=(U64)view.get();
+    auto verify=[&](ImageView mapped) {
+        // MapViewOfFile does not apply the loader's absolute pointer fixups.
+        mapped.origin=preferredBase;
+        auto sites=resolveSites(mapped);
+        assert(sites.call==expected.call && sites.start==expected.start && sites.loggers==expected.loggers);
+        assert(sites.validateBytes==expected.validateBytes && sites.validateText==expected.validateText);
+        assert(sites.validationCalls==expected.validationCalls);
+    };
+    auto size=readImageSize(base);
+    assert(!imageSizeIssue(base,size));
+    verify(snapshotImage(base));
+    // Change only the in-memory metadata copy. The EXE and its mapping stay read-only.
+    size.declared=0;
+    verify(snapshotImageRanges(base,size));
+    std::cout<<"PASS default and VirtualQuery-only scans agree with offline PE\n";
+}
 int main(int argc,char** argv) {
     if(argc!=2) { std::cerr<<"Usage: signature-test.exe game.exe\n"; return 2; }
     auto image=loadFile(fs::u8path(argv[1]));
     auto original=resolveSites(image);
+    compareMappedImage(fs::u8path(argv[1]),image.origin,original);
     // Regression expectations belong only in tests, never in the resolver.
-    const bool november=original.call==0x66c3e1b;
-    assert(original.call==(november?0x66c3e1b:0x6686768) && original.start==(november?0x62cc850:0x6284a20));
-    assert((original.loggers==(november?std::array<size_t,3>{0x62eee00,0x62f6830,0x62e9c40}:std::array<size_t,3>{0x62ab700,0x62b2e00,0x62a56b0})));
-    const size_t callOffset=november?29:27;
-    if(november) {
-        assert(original.validateBytes==0x62f65a0 && original.validateText==0x62f65e0);
-        assert((original.validationCalls==std::array<size_t,5>{0x61ec4da,0x61eee5f,0x61ef162,0x61fe5bb,0x61ebce0}));
+    const HookSites builds[]={
+        {0x6686768,0x6284a20,{0x62ab700,0x62b2e00,0x62a56b0}},
+        {0x66c3e1b,0x62cc850,{0x62eee00,0x62f6830,0x62e9c40},0x62f65a0,0x62f65e0,
+            {0x61ec4da,0x61eee5f,0x61ef162,0x61fe5bb,0x61ebce0}},
+        {0x668a2fb,0x629b220,{0x62bd110,0x62c4b40,0x62b7f50},0x62c48b0,0x62c48f0,
+            {0x61badba,0x61bd73f,0x61bda42,0x61ccdeb,0x61ba5c0}} // CL-304629_JKS-17496
+    };
+    auto expected=std::find_if(std::begin(builds),std::end(builds),[&](const HookSites& b){return b.call==original.call;});
+    assert(expected!=std::end(builds));
+    assert(original.start==expected->start && original.loggers==expected->loggers);
+    assert(original.validateBytes==expected->validateBytes && original.validateText==expected->validateText);
+    assert(original.validationCalls==expected->validationCalls);
+    const bool rspLayout=expected->validateBytes!=0;
+    const size_t callOffset=rspLayout?29:27;
+    if(rspLayout) {
         auto rejectValidation=[&] { bool rejected=false; try {resolveSites(image);} catch(const std::exception&) {rejected=true;} assert(rejected); };
         auto at=original.validateBytes; auto saved=image.bytes[at]; image.bytes[at]=0xcc; rejectValidation(); image.bytes[at]=saved;
         at=original.validationCalls[3]+1; saved=image.bytes[at]; image.bytes[at]^=1; rejectValidation(); image.bytes[at]=saved;
@@ -45,8 +81,8 @@ int main(int argc,char** argv) {
         const Bytes rbp={0x48,0x8d,0x15,0,0,0,0,0x48,0x8d,0x4d,0x97,0xe8,0,0,0,0,0x4c,0x8d,0x45,0xd7,0x48,0x8b,0xcb,0x48,0x8d,0x55,0x97,0xe8,0,0,0,0,0x48,0x8b,0x4d,0x97,0x48,0x85,0xc9};
         const Bytes rsp={0x48,0x8d,0x15,0,0,0,0,0x48,0x8d,0x4c,0x24,0x60,0xe8,0,0,0,0,0x4c,0x8d,0x45,0x90,0x48,0x8b,0xcb,0x48,0x8d,0x54,0x24,0x60,0xe8,0,0,0,0,0x48,0x8b,0x4c,0x24,0x60,0x48,0x85,0xc9};
         auto name=image.relative(original.call-callOffset,3,7);
-        size_t at=image.bytes.size(),otherOffset=november?27:29;
-        auto code=november?rbp:rsp;
+        size_t at=image.bytes.size(),otherOffset=rspLayout?27:29;
+        auto code=rspLayout?rbp:rsp;
         image.bytes.insert(image.bytes.end(),code.begin(),code.end());
         image.sections.push_back({at,code.size(),IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_EXECUTE});
         int32_t delta=(int32_t)((int64_t)name-(int64_t)at-7);
@@ -58,7 +94,7 @@ int main(int argc,char** argv) {
         assert(rejected);
         auto first=original.call-callOffset;
         image.bytes[first]=0xcc;
-        if(november) {
+        if(rspLayout) {
             auto other=resolveSites(image);
             assert(other.call==at+otherOffset && other.start==original.start && other.loggers==original.loggers);
         } else {
@@ -66,7 +102,7 @@ int main(int argc,char** argv) {
             rejected=false; try {resolveSites(image);} catch(const std::exception&) {rejected=true;} assert(rejected);
         }
         // Disagreeing FString slots must fail the complete instruction pattern.
-        image.bytes[at+(november?26:28)]^=8;
+        image.bytes[at+(rspLayout?26:28)]^=8;
         rejected=false;
         try { resolveSites(image); } catch(const std::exception&) { rejected=true; }
         assert(rejected);
